@@ -6,13 +6,18 @@
 ###########################################################################
 
 #Install and load packages
-install.packages("randomForest","e1071","keras","ggplot2","tidyr")
+install.packages("randomForest","e1071","ggplot2","tidyr","h2o")
+install.packages(c("RCurl", "jsonlite"))
+options(timeout = 600)
+install.packages("h2o", type = "source", 
+                 repos = c("http://h2o-release.s3.amazonaws.com/h2o/latest_stable_R"))
 
 library(randomForest)
 library(e1071)
-library(keras)
 library(ggplot2)
 library(tidyr)
+library(h2o)
+
 
 #Cleaning the data
 churn_data <- read.csv("Telco-Customer-Churn.csv", stringsAsFactors = FALSE)
@@ -156,3 +161,63 @@ ggsave("plot_4_rf_importance.png", plot = p4, width = 8, height = 6, dpi = 300)
 svm_model <- svm(Churn ~ ., data = train_data, kernel = "radial", scale = TRUE)
 svm_preds <- predict(svm_model, newdata = test_data)
 svm_results <- evaluate_model(svm_preds, test_data$Churn, "Support Vector Machine")
+
+#Fourth model: Deep learning
+#Convert the standard R dataframes into H2O frames
+h2o.init(nthreads = -1)
+train_h2o <- as.h2o(train_data)
+test_h2o  <- as.h2o(test_data)
+
+# Define the predictors(x) and the response(y)
+y <- "Churn"
+x <- setdiff(names(train_h2o), y)
+
+#Train the Deep Learning model
+set.seed(123)
+dl_model <- h2o.deeplearning(
+  x = x,
+  y = y,
+  training_frame = train_h2o,
+  hidden = c(16),             
+  epochs = 30,                
+  activation = "Rectifier",   
+  balance_classes = TRUE,     
+  seed = 123
+)
+
+#Predict on the test data
+dl_preds_h2o <- h2o.predict(dl_model, newdata = test_h2o)
+
+#Extract just the predicted classes ("Yes" or "No")
+dl_preds <- as.vector(dl_preds_h2o$predict)
+
+#Evaluate the model 
+dl_results <- evaluate_model(dl_preds, test_data$Churn, "Deep Learning (h2o)")
+
+#Final comparison, table and plot
+
+results <- rbind(glm_results, rf_results, svm_results, dl_results)
+results[, -1] <- round(results[, -1], 4)
+
+cat("\n========================================\n")
+cat("FINAL MODEL COMPARISON\n")
+cat("========================================\n")
+print(results, row.names = FALSE)
+
+#Save the CSV
+write.csv(results, "churn_model_comparison.csv", row.names = FALSE)
+
+#Plot 5: Model comparison chart
+results_long <- pivot_longer(results, 
+                             cols = c("Accuracy", "Sensitivity_Recall", "Specificity", "F1_Score"), 
+                             names_to = "Metric", values_to = "Value")
+
+p5 <- ggplot(results_long, aes(x = Model, y = Value, fill = Metric)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  theme_minimal() +
+  labs(title = "Model Performance Comparison", 
+       y = "Score", x = "Model") +
+  theme(axis.text.x = element_text(angle = 15, hjust = 1))
+print(p5)
+ggsave("plot_5_model_comparison.png", plot = p5, width = 8, height = 5, dpi = 300)
+
